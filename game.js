@@ -1,5 +1,5 @@
 // ===== 설정 (여기만 바꾸면 돼요) =====
-const GAME_VERSION = 'v10.7.6'; // 게임 버전 (시작 화면·메뉴 오른쪽 아래에 표시, 온라인 버전 확인에도 씀) — 버전 올릴 때 여기만 바꾸기
+const GAME_VERSION = 'v10.7.7'; // 게임 버전 (시작 화면·메뉴 오른쪽 아래에 표시, 온라인 버전 확인에도 씀) — 버전 올릴 때 여기만 바꾸기
 const CONFIG = {
   WIN_SCORE: 15,          // 몇 점 내면 이기는지
   FPS: 25,                // 1초에 몇 번 움직이는지 (원작 보통 속도 25)
@@ -400,11 +400,19 @@ function startGame() {
 }
 
 // ----- 선수 움직임 -----
+// (v10.7.7) 다른 사람 스킬이 아직 진행 중인지: 스킬 공이 날아가는 중(경로 비행·확정 공·연출 뒤 아무도 안 건드린 공) 또는 다른 사람 지속 스킬(거인화·회오리·파티·스탠스)
+// 보스전은 파티가 스킬을 이어 쓰는 게 핵심이라 그대로 둠
+function skillBusy(p) {
+  if (bossMode) return false;
+  return !!(ball.flight || ball.unblockable || ball.skillBall || players.some((q) => q !== p && (q.skillT > 0 || q.stanceT > 0)));
+}
 function updatePlayer(p, inp) {
   p.anim++;
   // 스킬 (거인화)
   const ch = CHARACTERS[p.char];
-  if (inp.skill && ch.skill && !cine && !(p.silenceT > 0) && p.mana >= manaMax(p) && p.skillT === 0 && p.state !== WIN && p.state !== LOSE) {
+  if (inp.skill && ch.skill && !cine && state === 'play' && skillBusy(p) && p.mana >= manaMax(p) && p.skillT === 0 && !p.ai && !(p.busyMsgT > 0)) { p.busyMsgT = 40; popups.push({ text: '다른 스킬이 끝나면 쓸 수 있어!', x: p.x, y: hitTop(p) - 14, t: 30, color: '#ffd84d' }); }
+  if (p.busyMsgT > 0) p.busyMsgT--;
+  if (inp.skill && ch.skill && !cine && state === 'play' && !skillBusy(p) && !(p.silenceT > 0) && p.mana >= manaMax(p) && p.skillT === 0 && p.state !== WIN && p.state !== LOSE) { // (v10.7.7) 경기 중(play)만 + 다른 사람 스킬 끝난 뒤에만
     p.mana = 0;
     p.skillT = p.skillMax = SKILL_FRAMES[ch.skill];
     if (ch.skill === 'hairbeam') cine = { kind: 'hairbeam', intro: 0, t: 0, caster: p, target: foe(p) };
@@ -10976,6 +10984,7 @@ function tagBicker(p) { const L = TAG_BICKER[Math.floor(Math.random() * TAG_BICK
   if (ball.y >= BALL_GROUND_Y - 2) { ball.tagCurve = 0; ball.tagStyle = null; }
   for (const p of players) { // 깍두기 리시브: 한 랠리에 한 번, 힘없는 공이 떨어지기 0.3초 전 둘이 목말 타고 낚아챔
     if (!CHARACTERS[p.char] || CHARACTERS[p.char].skill !== 'tag' || p.tagSaved || p.freezeT > 0) continue;
+    if (ball.unblockable || ball.flight) continue; // (v10.7.7) 확정 득점 스킬 공(링컨·오일러·거북선·퇴사·빅뱅·복마어주자)은 깍두기로 못 막음
     const mine = (ball.x < NET_X) === (p.side === 0);
     if (mine && !ball.power && ball.vy > 0 && ball.y > BALL_GROUND_Y - 40 && Math.abs(ball.x - p.x) < 110) {
       p.tagSaved = true; ball.vy = -16; ball.vx = (p.side === 0 ? 1 : -1) * 3; // (v7.10.3) 마나 충전 없음
@@ -15048,3 +15057,22 @@ const dragEnd = (e, tap) => {
 cv.addEventListener('pointerup', (e) => dragEnd(e, true));
 cv.addEventListener('pointercancel', (e) => dragEnd(e, false));
 cv.addEventListener('wheel', (e) => { if (state !== 'road' || !dragOn()) return; e.preventDefault(); const d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY; LB.rcur = Math.max(0, Math.min(ROAD.length - 1, LB.rcur + (d > 0 ? 1 : -1))); }, { passive: false });
+
+// =====================================================================
+// (v10.7.7) 스킬 규칙 정리 (사용자: '다른 사람 스킬 끝나기 전엔 스킬 못 쓰게' + '실점한 다음 애매한 타이밍에 쓰면 날아감')
+// ① 연출(cine)이 끝나고 나온 스킬 공은 누가 건드리거나 점수가 날 때까지 ball.skillBall = 진행 중 → skillBusy
+// ② 스킬을 쓴 바로 그 프레임에 점수가 나서 연출이 지워지면 마나·쿨타임 되돌려 줌 (예전엔 마나만 날아감)
+// =====================================================================
+{ const baseU = update; update = function () {
+  const c0 = cine; baseU();
+  if (c0 && c0.kind !== 'lite' && !cine && state === 'play' && !bossMode && !ball.flight && ball.y < BALL_GROUND_Y - 2) ball.skillBall = true; // lite = 거인화·회오리·파티 짧은 컷인 (공을 안 보냄)
+}; }
+{ const baseH = hitBall; hitBall = function (p, inp) { ball.skillBall = false; baseH(p, inp); }; }
+{ const baseR = resetRound; resetRound = function (...a) { baseR(...a); ball.skillBall = false; }; }
+{ const baseS = step; step = function (scoring) {
+  const st0 = state, m0 = players.map((p) => p.mana), k0 = players.map((p) => p.skillT);
+  baseS(scoring);
+  if (st0 === 'play' && state !== 'play') players.forEach((p, i) => {
+    if (k0[i] === 0 && p.skillT > 0 && m0[i] >= manaMax(p) && p.mana === 0) { p.mana = m0[i]; p.skillT = 0; p.stanceT = 0; if (cine && cine.caster === p) cine = null; }
+  });
+}; }

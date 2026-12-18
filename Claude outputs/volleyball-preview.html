@@ -24,7 +24,7 @@
 </script>
 <script>
 // ===== 설정 (여기만 바꾸면 돼요) =====
-const GAME_VERSION = 'v10.7.4'; // 게임 버전 (시작 화면·메뉴 오른쪽 아래에 표시, 온라인 버전 확인에도 씀) — 버전 올릴 때 여기만 바꾸기
+const GAME_VERSION = 'v10.7.7'; // 게임 버전 (시작 화면·메뉴 오른쪽 아래에 표시, 온라인 버전 확인에도 씀) — 버전 올릴 때 여기만 바꾸기
 const CONFIG = {
   WIN_SCORE: 15,          // 몇 점 내면 이기는지
   FPS: 25,                // 1초에 몇 번 움직이는지 (원작 보통 속도 25)
@@ -425,11 +425,19 @@ function startGame() {
 }
 
 // ----- 선수 움직임 -----
+// (v10.7.7) 다른 사람 스킬이 아직 진행 중인지: 스킬 공이 날아가는 중(경로 비행·확정 공·연출 뒤 아무도 안 건드린 공) 또는 다른 사람 지속 스킬(거인화·회오리·파티·스탠스)
+// 보스전은 파티가 스킬을 이어 쓰는 게 핵심이라 그대로 둠
+function skillBusy(p) {
+  if (bossMode) return false;
+  return !!(ball.flight || ball.unblockable || ball.skillBall || players.some((q) => q !== p && (q.skillT > 0 || q.stanceT > 0)));
+}
 function updatePlayer(p, inp) {
   p.anim++;
   // 스킬 (거인화)
   const ch = CHARACTERS[p.char];
-  if (inp.skill && ch.skill && !cine && !(p.silenceT > 0) && p.mana >= manaMax(p) && p.skillT === 0 && p.state !== WIN && p.state !== LOSE) {
+  if (inp.skill && ch.skill && !cine && state === 'play' && skillBusy(p) && p.mana >= manaMax(p) && p.skillT === 0 && !p.ai && !(p.busyMsgT > 0)) { p.busyMsgT = 40; popups.push({ text: '다른 스킬이 끝나면 쓸 수 있어!', x: p.x, y: hitTop(p) - 14, t: 30, color: '#ffd84d' }); }
+  if (p.busyMsgT > 0) p.busyMsgT--;
+  if (inp.skill && ch.skill && !cine && state === 'play' && !skillBusy(p) && !(p.silenceT > 0) && p.mana >= manaMax(p) && p.skillT === 0 && p.state !== WIN && p.state !== LOSE) { // (v10.7.7) 경기 중(play)만 + 다른 사람 스킬 끝난 뒤에만
     p.mana = 0;
     p.skillT = p.skillMax = SKILL_FRAMES[ch.skill];
     if (ch.skill === 'hairbeam') cine = { kind: 'hairbeam', intro: 0, t: 0, caster: p, target: foe(p) };
@@ -8488,7 +8496,7 @@ function netOpenLobby() {
   if (!NET.ui) {
     const d = document.createElement('div');
     const btn = 'border:0;border-radius:10px;color:#fff;cursor:pointer;font-weight:bold';
-    d.style.cssText = 'position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.55);z-index:10;font-family:"Malgun Gothic",sans-serif';
+    d.style.cssText = 'position:fixed;inset:0;display:flex;background:rgba(0,0,0,.55);z-index:10;font-family:"Malgun Gothic",sans-serif;overflow-y:auto;touch-action:pan-y;padding:8px 0;box-sizing:border-box'; d.classList.add('dsvb-ov'); // (v10.7.5) 화면보다 길면 스크롤
     d.innerHTML = `<div style="background:#1d2340;color:#fff;border:3px solid #ffd84d;border-radius:16px;padding:22px 26px;width:min(420px,90vw);max-height:94vh;overflow-y:auto;box-sizing:border-box;text-align:center;box-shadow:0 10px 40px #000a">
       <div id="netTitle" style="font-size:24px;font-weight:bold;color:#ffd84d;margin-bottom:6px">🌐 온라인 대전</div>
       <div style="display:flex;align-items:center;gap:8px;margin:8px 0 12px;padding:8px 10px;border-radius:10px;background:#0e1226">
@@ -8705,8 +8713,14 @@ function netBrowser() {
 // (v10.7.3) 실패 진단: 연결 통계에서 내 쪽 길 후보 종류(h=같은 와이파이 · s=인터넷 · r=중계 서버) + 상대 후보 개수
 async function netPcStat(pc) {
   const L = { host: 0, srflx: 0, relay: 0, prflx: 0 }; let R = 0;
-  try { (await pc.getStats()).forEach((x) => { if (x.type === 'local-candidate') L[x.candidateType] = (L[x.candidateType] || 0) + 1; else if (x.type === 'remote-candidate') R++; }); } catch (err) { return 'L:?'; }
-  return `L:h${L.host}s${L.srflx}r${L.relay} R:${R}`;
+  let st; try { st = await pc.getStats(); } catch (err) { return 'L:?'; }
+  const byId = {}; let pair = null, dtls = '-';
+  st.forEach((x) => { byId[x.id] = x; if (x.type === 'local-candidate') L[x.candidateType] = (L[x.candidateType] || 0) + 1; else if (x.type === 'remote-candidate') R++; });
+  // (v10.7.6) 실제로 쓰는 길(P: host=같은 와이파이 · srflx=직접 · relay=중계) + 마지막 통로 잠금 상태(D: DTLS)
+  st.forEach((x) => { if (x.type === 'transport') { dtls = x.dtlsState || dtls; if (x.selectedCandidatePairId) pair = byId[x.selectedCandidatePairId]; } });
+  if (!pair) st.forEach((x) => { if (x.type === 'candidate-pair' && x.state === 'succeeded' && (x.nominated || !pair)) pair = x; });
+  const lc = pair && byId[pair.localCandidateId];
+  return `L:h${L.host}s${L.srflx}r${L.relay} R:${R} P:${lc ? lc.candidateType : '-'} D:${dtls}`;
 }
 // 이 기기에서 길 후보를 몇 개 찾을 수 있는지 4초 동안 직접 찾아봄 (방장 없이 혼자)
 async function netIceTest() {
@@ -8728,7 +8742,7 @@ function netJoin(code, tryN = 0, prev = '') {
   const show = (t) => netLobbyMsg(head + t);
   const opts = netPeerOpts();
   if (tryN) opts.config = Object.assign({}, opts.config, { iceTransportPolicy: 'relay' });
-  let c = null, timer = 0, poll = 0, srv = false, ok = false; // ok = 한 번이라도 연결됐음
+  let c = null, timer = 0, poll = 0, srv = false, ok = false, more = false; // ok = 한 번이라도 연결됐음
   const peer = (NET.peer = new Peer(netRandId(), opts));
   const alive = () => NET.joinId === id && NET.peer === peer;
   const stop = () => { clearTimeout(timer); clearInterval(poll); };
@@ -8756,7 +8770,11 @@ function netJoin(code, tryN = 0, prev = '') {
       const pc = c.peerConnection; if (!pc) return;
       const ice = pc.iceConnectionState;
       if (ice === 'failed') { next(); return; } // 길이 막힘 → 기다리지 말고 바로 다음 방법
-      if (pc.remoteDescription) show(`① 서버 ✔  ② 방장 찾음 ✔  ③ 길 뚫는 중... (${ice})`);
+      if ((ice === 'connected' || ice === 'completed') && !more) { // (v10.7.6) 길은 뚫렸는데 통로가 늦게 열리면 20초 더 기다림 (예전엔 12초에 끊어 버렸음)
+        more = true; clearTimeout(timer); timer = setTimeout(() => { if (alive() && !ok) next(); }, 20000);
+      }
+      if (more) show(`① 서버 ✔  ② 방장 찾음 ✔  ③ 길 뚫림 ✔  ④ 데이터 통로 여는 중...`);
+      else if (pc.remoteDescription) show(`① 서버 ✔  ② 방장 찾음 ✔  ③ 길 뚫는 중... (${ice})`);
     }, 500);
     c.on('open', () => { if (!alive()) return; ok = true; stop(); show('① ✔  ② ✔  ③ 연결 성공! 방장 대답 기다리는 중...'); try { c.send({ t: 'name', name: myName() || '' }); } catch (err) { /* 무시 */ } });
     c.on('data', (m) => { if (NET.conn === c) netOnData(m, 0); });
@@ -10991,6 +11009,7 @@ function tagBicker(p) { const L = TAG_BICKER[Math.floor(Math.random() * TAG_BICK
   if (ball.y >= BALL_GROUND_Y - 2) { ball.tagCurve = 0; ball.tagStyle = null; }
   for (const p of players) { // 깍두기 리시브: 한 랠리에 한 번, 힘없는 공이 떨어지기 0.3초 전 둘이 목말 타고 낚아챔
     if (!CHARACTERS[p.char] || CHARACTERS[p.char].skill !== 'tag' || p.tagSaved || p.freezeT > 0) continue;
+    if (ball.unblockable || ball.flight) continue; // (v10.7.7) 확정 득점 스킬 공(링컨·오일러·거북선·퇴사·빅뱅·복마어주자)은 깍두기로 못 막음
     const mine = (ball.x < NET_X) === (p.side === 0);
     if (mine && !ball.power && ball.vy > 0 && ball.y > BALL_GROUND_Y - 40 && Math.abs(ball.x - p.x) < 110) {
       p.tagSaved = true; ball.vy = -16; ball.vx = (p.side === 0 ? 1 : -1) * 3; // (v7.10.3) 마나 충전 없음
@@ -11172,7 +11191,7 @@ function authOpen() {
   if (!AUTH.ui) {
     const d = document.createElement('div'), btn = 'border:0;border-radius:10px;color:#fff;cursor:pointer;font-weight:bold';
     const inp = 'width:100%;box-sizing:border-box;padding:10px;margin-top:8px;font-size:16px;border-radius:10px;border:2px solid #556;background:#0e1226;color:#fff;text-align:center';
-    d.style.cssText = 'position:fixed;inset:0;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.6);z-index:20;font-family:"Malgun Gothic",sans-serif;user-select:text;-webkit-user-select:text;touch-action:auto';
+    d.style.cssText = 'position:fixed;inset:0;display:none;background:rgba(0,0,0,.6);z-index:20;font-family:"Malgun Gothic",sans-serif;user-select:text;-webkit-user-select:text;touch-action:pan-y;overflow-y:auto;padding:8px 0;box-sizing:border-box'; d.classList.add('dsvb-ov'); // (v10.7.5) 화면보다 길면 스크롤
     d.innerHTML = `<div style="background:#1d2340;color:#fff;border:3px solid #ffd84d;border-radius:16px;padding:22px 26px;width:min(360px,90vw);max-height:94vh;overflow-y:auto;box-sizing:border-box;text-align:center;box-shadow:0 10px 40px #000a">
       <div style="font-size:24px;font-weight:bold;color:#ffd84d">🏐 동성 배구 대전</div>
       <div id="auWho" style="font-size:13px;color:#cfd6ff;margin:6px 0 12px"></div>
@@ -11523,7 +11542,7 @@ function hName(u, size = 15, click = true) { // 이모지 + 이름(색) + 칭호
 function recOpen(tab) {
   if (!REC.ui) {
     const d = document.createElement('div');
-    d.style.cssText = 'position:fixed;inset:0;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.6);z-index:21;font-family:"Malgun Gothic",sans-serif;user-select:text;-webkit-user-select:text;touch-action:auto';
+    d.style.cssText = 'position:fixed;inset:0;display:none;background:rgba(0,0,0,.6);z-index:21;font-family:"Malgun Gothic",sans-serif;user-select:text;-webkit-user-select:text;touch-action:pan-y;overflow-y:auto;padding:8px 0;box-sizing:border-box'; d.classList.add('dsvb-ov'); // (v10.7.5) 화면보다 길면 스크롤
     const panel = rH('div', 'background:#1d2340;color:#fff;border:3px solid #ffd84d;border-radius:16px;padding:16px 18px;width:min(560px,94vw);max-height:92vh;overflow-y:auto;box-sizing:border-box;text-align:center;box-shadow:0 10px 40px #000a');
     panel.id = 'rcPanel'; d.appendChild(panel);
     d.addEventListener('pointerdown', (e) => e.stopPropagation());
@@ -15014,6 +15033,74 @@ function socViewClose() { SOC.view = null; SOC.cvs = null; const m = SOC.ui && S
   if (v && SOC.open) socViewOpen(v); }; }
 { const b = socKey; socKey = function (e) { if (SOC.view && (e.code === 'Escape' || e.code === 'Backspace')) { e.preventDefault(); socViewClose(); return; } if (SOC.view) return; b(e); }; }
 { const b = socClose; socClose = function () { socViewClose(); b(); }; }
+
+// =====================================================================
+// (v10.7.5) 손가락(또는 마우스)으로 끌어서 스크롤 — 사용자: '배경화면 창에서 모바일로 스크롤이 안 돼, 모든 화면에서 되게'
+// ① 캔버스 화면: 🃏 카드 꾸미기(배경·핀·칭호 목록) = 위아래, 🛣 트로피 로드 = 좌우. 누르는 순간이 아니라 '뗄 때' 누른 걸로 처리
+//    (끌다가 뗀 건 누른 걸로 안 침 → 스크롤하다가 실수로 장착 안 됨). 트로피 로드는 마우스 휠도 됨
+// ② HTML 창(온라인 대기실·계정 창 등)은 .dsvb-ov = 가운데 정렬은 margin:auto로 → 화면보다 길면 위부터 스크롤
+// =====================================================================
+// 아이폰: body가 touch-action:none이라 창 안 목록도 확실히 손가락 스크롤되게 manipulation
+{ const st = document.createElement('style'); st.textContent = '.dsvb-ov>*{margin:auto!important;flex:none} #rcWrap *,#scWrap *,.dsvb-ov,.dsvb-ov *{touch-action:manipulation}'; document.head.appendChild(st); }
+const DRAG = { id: null, x: 0, y: 0, moved: false, st: '' };
+const DRAG_STATES = ['bcard', 'road'];
+function dragOn() { return DRAG_STATES.includes(state) && !NET.lobby && !window.AUTH_OPEN && !INV.pop; }
+function dragScroll(dx, dy) { // dx·dy = 게임 좌표로 끈 거리 → 움직인 칸 수만큼 돌려줌 (남은 거리는 다음에)
+  if (state === 'bcard') {
+    const G = BCG[BC.tab], rows = Math.ceil(bcList().length / G.cols), max = Math.max(0, rows - G.vis);
+    const step = Math.trunc(dy / G.ch); if (!step) return [0, 0];
+    const nt = Math.max(0, Math.min(max, BC.top - step)), mv = nt - BC.top; if (!mv) return [0, step * G.ch];
+    BC.top = nt; BC.foc = 'grid'; BC.i = Math.max(0, Math.min(bcList().length - 1, BC.i + mv * G.cols)); // 고른 칸도 같이 따라감 (매 프레임 bcFix가 고른 칸이 보이게 맞추니까) — 장착은 안 바뀜
+    return [0, step * G.ch];
+  }
+  if (state === 'road') {
+    const W = RD.gap * 0.6, step = Math.trunc(dx / W); if (!step) return [0, 0];
+    LB.rcur = Math.max(0, Math.min(ROAD.length - 1, LB.rcur - step)); return [step * W, 0];
+  }
+  return [0, 0];
+}
+cv.addEventListener('pointerdown', (e) => {
+  if (!dragOn()) return;
+  e.stopImmediatePropagation(); e.preventDefault();
+  Object.assign(DRAG, { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false, st: state });
+  try { cv.setPointerCapture(e.pointerId); } catch (err) { /* 무시 */ }
+}, true);
+cv.addEventListener('pointermove', (e) => {
+  if (e.pointerId !== DRAG.id) return;
+  if (state !== DRAG.st) { DRAG.id = null; return; }
+  const k = GW / cv.getBoundingClientRect().width; // 화면 픽셀 → 게임 좌표
+  const dx = (e.clientX - DRAG.x) * k, dy = (e.clientY - DRAG.y) * k;
+  if (!DRAG.moved && Math.hypot(dx, dy) < 7) return; // 살짝 흔들린 건 누른 걸로
+  DRAG.moved = true;
+  const [ux, uy] = dragScroll(dx, dy); DRAG.x += ux / k; DRAG.y += uy / k;
+});
+const dragEnd = (e, tap) => {
+  if (e.pointerId !== DRAG.id) return;
+  const was = DRAG.moved, same = state === DRAG.st; DRAG.id = null;
+  if (tap && !was && same && dragOn()) onCanvasTap(e); // 안 끌고 뗌 = 원래처럼 누르기
+};
+cv.addEventListener('pointerup', (e) => dragEnd(e, true));
+cv.addEventListener('pointercancel', (e) => dragEnd(e, false));
+cv.addEventListener('wheel', (e) => { if (state !== 'road' || !dragOn()) return; e.preventDefault(); const d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY; LB.rcur = Math.max(0, Math.min(ROAD.length - 1, LB.rcur + (d > 0 ? 1 : -1))); }, { passive: false });
+
+// =====================================================================
+// (v10.7.7) 스킬 규칙 정리 (사용자: '다른 사람 스킬 끝나기 전엔 스킬 못 쓰게' + '실점한 다음 애매한 타이밍에 쓰면 날아감')
+// ① 연출(cine)이 끝나고 나온 스킬 공은 누가 건드리거나 점수가 날 때까지 ball.skillBall = 진행 중 → skillBusy
+// ② 스킬을 쓴 바로 그 프레임에 점수가 나서 연출이 지워지면 마나·쿨타임 되돌려 줌 (예전엔 마나만 날아감)
+// =====================================================================
+{ const baseU = update; update = function () {
+  const c0 = cine; baseU();
+  if (c0 && c0.kind !== 'lite' && !cine && state === 'play' && !bossMode && !ball.flight && ball.y < BALL_GROUND_Y - 2) ball.skillBall = true; // lite = 거인화·회오리·파티 짧은 컷인 (공을 안 보냄)
+}; }
+{ const baseH = hitBall; hitBall = function (p, inp) { ball.skillBall = false; baseH(p, inp); }; }
+{ const baseR = resetRound; resetRound = function (...a) { baseR(...a); ball.skillBall = false; }; }
+{ const baseS = step; step = function (scoring) {
+  const st0 = state, m0 = players.map((p) => p.mana), k0 = players.map((p) => p.skillT);
+  baseS(scoring);
+  if (st0 === 'play' && state !== 'play') players.forEach((p, i) => {
+    if (k0[i] === 0 && p.skillT > 0 && m0[i] >= manaMax(p) && p.mana === 0) { p.mana = m0[i]; p.skillT = 0; p.stanceT = 0; if (cine && cine.caster === p) cine = null; }
+  });
+}; }
 
 </script><!-- ?v= 는 버전 바꿀 때 같이 올리기 (아이폰·맥이 옛 파일을 안 쓰게) -->
 </body>
